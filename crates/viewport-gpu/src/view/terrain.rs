@@ -9,6 +9,12 @@
 //! bottom where all of them do. A host that changes a few heights says which rectangles changed
 //! since the version the renderer holds, and only those are uploaded.
 //!
+//! A terrain may be given an outline ([`TerrainOutline`]): a rectangle, and closed rings inside
+//! which it is drawn (even-odd). The cells the outline crosses are cut along it on the CPU into an
+//! edge mesh, with walls standing on the outline (see `outline`); the shader draws the cells wholly
+//! inside from the grid as before, and places the edge mesh's vertices on the surface from the
+//! same heights. The mesh depends on the outline alone: changing heights never rebuilds it.
+//!
 //! A terrain whose colour is not opaque is drawn as one see-through layer: its depth first (no
 //! colour), then its colour blended where it is that nearest surface, so it never shows through
 //! itself, and what lies behind it (a tool inside a stock) shows dimmed.
@@ -16,6 +22,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::Tally;
+
+mod outline;
 
 /// The terrain's part of the viewport shader: appended to it, it uses its uniform (`u`), its
 /// vertex output (`TOut`) and its placement (`placed`, `turned`). Group 3 is the terrain's own.
@@ -26,19 +34,29 @@ struct Terrain {
     m: mat4x4<f32>,
     // x, y: the cell's size; z: the bottom (a height at or below it is empty)
     cell: vec4<f32>,
-    // x, y: the heights across and along
+    // x, y: the heights across and along; z: 1 when an outline's mask says which cells are drawn
     size: vec4<u32>,
     // straight sRGB
     color: vec4<f32>,
 };
 @group(3) @binding(0) var<uniform> terrain: Terrain;
 @group(3) @binding(1) var terrain_heights: texture_2d<f32>;
+// One per cell: 0 outside the outline, 1 wholly inside (drawn from the grid), 2 on its edge
+// (drawn from the edge mesh). Read only when `size.z` is 1.
+@group(3) @binding(2) var terrain_mask: texture_2d<u32>;
 
 /// The height at grid point (i, j), the nearest edge's outside the grid, never below the bottom.
 fn terrain_height(i: i32, j: i32) -> f32 {
     let last = vec2<i32>(i32(terrain.size.x) - 1, i32(terrain.size.y) - 1);
     let h = textureLoad(terrain_heights, clamp(vec2<i32>(i, j), vec2<i32>(0), last), 0).r;
     return max(h, terrain.cell.z);
+}
+
+/// The surface's normal at grid point (i, j), not normalized: from its neighbours' heights.
+fn terrain_normal(i: i32, j: i32) -> vec3<f32> {
+    let dx = terrain_height(i + 1, j) - terrain_height(i - 1, j);
+    let dy = terrain_height(i, j + 1) - terrain_height(i, j - 1);
+    return vec3<f32>(-dx / (2.0 * terrain.cell.x), -dy / (2.0 * terrain.cell.y), 1.0);
 }
 
 /// Two triangles per cell, the cells row by row; instance 0 is the top, 1 the bottom.
@@ -54,8 +72,10 @@ fn vs_terrain(@builtin(vertex_index) index: u32, @builtin(instance_index) side: 
     let j = qy + select(0, 1, k == 2u || k == 4u || k == 5u);
     let bottom = terrain.cell.z;
     let corners = vec4<f32>(terrain_height(qx, qy), terrain_height(qx + 1, qy), terrain_height(qx + 1, qy + 1), terrain_height(qx, qy + 1));
-    let top_drawn = max(max(corners.x, corners.y), max(corners.z, corners.w)) > bottom;
-    let bottom_drawn = min(min(corners.x, corners.y), min(corners.z, corners.w)) > bottom;
+    // With an outline, only the cells wholly inside it: the edge mesh draws those it crosses.
+    let whole = terrain.size.z == 0u || textureLoad(terrain_mask, vec2<i32>(qx, qy), 0).r == 1u;
+    let top_drawn = whole && max(max(corners.x, corners.y), max(corners.z, corners.w)) > bottom;
+    let bottom_drawn = whole && min(min(corners.x, corners.y), min(corners.z, corners.w)) > bottom;
     var o: TOut;
     o.c = terrain.color;
     o.h = 0u;
@@ -70,12 +90,61 @@ fn vs_terrain(@builtin(vertex_index) index: u32, @builtin(instance_index) side: 
     var normal = vec3<f32>(0.0, 0.0, -1.0);
     if (side == 0u) {
         z = terrain_height(i, j);
-        let dx = terrain_height(i + 1, j) - terrain_height(i - 1, j);
-        let dy = terrain_height(i, j + 1) - terrain_height(i, j - 1);
-        normal = vec3<f32>(-dx / (2.0 * terrain.cell.x), -dy / (2.0 * terrain.cell.y), 1.0);
+        normal = terrain_normal(i, j);
     }
     let local = vec4<f32>(f32(i) * terrain.cell.x, f32(j) * terrain.cell.y, z, 1.0);
     let wp = placed((terrain.m * local).xyz);
+    o.pos = u.vp * vec4<f32>(wp, 1.0);
+    o.n = turned(normalize((terrain.m * vec4<f32>(normal, 0.0)).xyz));
+    o.wp = wp;
+    return o;
+}
+
+struct TerrainVertex {
+    // In grid points: point (i, j) at (i, j).
+    @location(0) p: vec2<f32>,
+    // A wall's outward normal.
+    @location(1) n: vec2<f32>,
+    // 0 on the surface, 1 at the bottom, 2 a wall's top, 3 its foot.
+    @location(2) kind: u32,
+};
+
+/// The edge mesh: each vertex on the grid triangle under it (corners (0,0) (1,0) (1,1) where
+/// x ≥ y in its cell, else (0,0) (1,1) (0,1)), its height and normal blended from that triangle's
+/// corners as the grid's own triangles are, so the two meet without a seam.
+@vertex
+fn vs_terrain_mesh(v: TerrainVertex) -> TOut {
+    let q = floor(v.p);
+    let f = v.p - q;
+    let qx = i32(q.x);
+    let qy = i32(q.y);
+    // Barycentric weights of the corners, exact at a corner itself: (0,0) (1,1) (0,1) by default.
+    var w = vec3<f32>(1.0 - f.y, f.x, f.y - f.x);
+    var b = vec2<i32>(1, 1);
+    var c = vec2<i32>(0, 1);
+    if (f.x >= f.y) {
+        w = vec3<f32>(1.0 - f.x, f.x - f.y, f.y);
+        b = vec2<i32>(1, 0);
+        c = vec2<i32>(1, 1);
+    }
+    let surface = w.x * terrain_height(qx, qy) + w.y * terrain_height(qx + b.x, qy + b.y) + w.z * terrain_height(qx + c.x, qy + c.y);
+    let bottom = terrain.cell.z;
+    var z = bottom;
+    var normal = vec3<f32>(0.0, 0.0, -1.0);
+    if (v.kind == 0u) {
+        z = surface;
+        normal = w.x * normalize(terrain_normal(qx, qy)) + w.y * normalize(terrain_normal(qx + b.x, qy + b.y)) + w.z * normalize(terrain_normal(qx + c.x, qy + c.y));
+    } else if (v.kind >= 2u) {
+        normal = vec3<f32>(v.n, 0.0);
+        if (v.kind == 2u) {
+            z = surface;
+        }
+    }
+    let local = vec4<f32>(v.p.x * terrain.cell.x, v.p.y * terrain.cell.y, z, 1.0);
+    let wp = placed((terrain.m * local).xyz);
+    var o: TOut;
+    o.c = terrain.color;
+    o.h = 0u;
     o.pos = u.vp * vec4<f32>(wp, 1.0);
     o.n = turned(normalize((terrain.m * vec4<f32>(normal, 0.0)).xyz));
     o.wp = wp;
@@ -85,6 +154,17 @@ fn vs_terrain(@builtin(vertex_index) index: u32, @builtin(instance_index) side: 
 
 /// Bytes of the terrain's uniform (`Terrain` in [`SOURCE`]).
 const UNIFORM_SIZE: u64 = 64 + 16 + 16 + 16;
+
+/// Where a terrain is drawn, in its grid's points (point (i, j) at (i, j)): inside `extent`
+/// (`[low, high]` corners) and, when `rings` are given, inside them by the even-odd rule (a ring
+/// inside another is a hole). Each ring is a closed polyline, its last point joined to its first;
+/// rings must not cross. Walls stand on this outline, from the bottom to the surface; points
+/// outside the grid take the nearest edge point's height.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerrainOutline {
+    pub extent: [[f64; 2]; 2],
+    pub rings: Vec<Vec<[f64; 2]>>,
+}
 
 /// A terrain to draw: a heightmap on a regular grid, placed in the world.
 #[derive(Clone)]
@@ -110,6 +190,9 @@ pub struct GpuTerrain {
     pub transform: [[f32; 4]; 4],
     /// Straight sRGB, 0..1; an alpha under 1 draws it see-through.
     pub color: [f32; 4],
+    /// Where it is drawn, when not wherever it holds material. A new one (another `Arc`)
+    /// rebuilds the edge mesh; the same one is kept, whatever the heights do.
+    pub outline: Option<Arc<TerrainOutline>>,
 }
 
 impl GpuTerrain {
@@ -128,6 +211,7 @@ impl GpuTerrain {
         self.bottom.to_bits().hash(h);
         self.transform.iter().flatten().for_each(|v| v.to_bits().hash(h));
         self.color.map(f32::to_bits).hash(h);
+        self.outline.as_ref().map(Arc::as_ptr).hash(h);
     }
 }
 
@@ -137,6 +221,10 @@ struct Held {
     texture: wgpu::Texture,
     uniform: wgpu::Buffer,
     bind: wgpu::BindGroup,
+    /// The cells' mask: one per cell with an outline, else a single unread texel.
+    mask: wgpu::Texture,
+    /// The outline the edge mesh was built from, and the mesh with its vertex count.
+    outline: Option<(Arc<TerrainOutline>, Option<wgpu::Buffer>, u32)>,
 }
 
 /// The terrains' pipeline and the textures of those drawn.
@@ -145,6 +233,8 @@ pub(super) struct Terrains {
     /// See-through terrains: their depth alone, then their colour where that depth is theirs.
     depth_only: wgpu::RenderPipeline,
     blended: wgpu::RenderPipeline,
+    /// The same three for the edge meshes.
+    mesh: [wgpu::RenderPipeline; 3],
     layout: wgpu::BindGroupLayout,
     held: HashMap<u64, Held>,
 }
@@ -184,6 +274,16 @@ impl Terrains {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let empty = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("sc_terrain_none"), entries: &[] });
@@ -192,29 +292,47 @@ impl Terrains {
             bind_group_layouts: &[Some(scene_layout), Some(&empty), Some(&empty), Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |label: &str, depth: Option<wgpu::DepthStencilState>, blend: Option<wgpu::BlendState>, write: wgpu::ColorWrites| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState { module, entry_point: Some("vs_terrain"), buffers: &[], compilation_options: Default::default() },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                depth_stencil: depth,
-                multisample: wgpu::MultisampleState { count: samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    // Lit and cut by a section like the model's solids.
-                    entry_point: Some("fs_tri"),
-                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: write })],
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+        let vertex = [
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 0 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 8, shader_location: 1 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: 16, shader_location: 2 },
+        ];
+        let mesh_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<outline::Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &vertex,
+        })];
+        let pipeline =
+            |label: &str, depth: Option<wgpu::DepthStencilState>, blend: Option<wgpu::BlendState>, write: wgpu::ColorWrites, mesh: bool| {
+                let (entry, buffers): (&str, &[Option<wgpu::VertexBufferLayout>]) =
+                    if mesh { ("vs_terrain_mesh", &mesh_buffers) } else { ("vs_terrain", &[]) };
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState { module, entry_point: Some(entry), buffers, compilation_options: Default::default() },
+                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                    depth_stencil: depth,
+                    multisample: wgpu::MultisampleState { count: samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
+                    fragment: Some(wgpu::FragmentState {
+                        module,
+                        // Lit and cut by a section like the model's solids.
+                        entry_point: Some("fs_tri"),
+                        targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: write })],
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
         Self {
-            pipeline: pipeline("sc_terrain", depth.clone(), None, wgpu::ColorWrites::ALL),
-            depth_only: pipeline("sc_terrain_depth", depth, None, wgpu::ColorWrites::empty()),
-            blended: pipeline("sc_terrain_blended", equal, Some(wgpu::BlendState::ALPHA_BLENDING), wgpu::ColorWrites::ALL),
+            pipeline: pipeline("sc_terrain", depth.clone(), None, wgpu::ColorWrites::ALL, false),
+            depth_only: pipeline("sc_terrain_depth", depth.clone(), None, wgpu::ColorWrites::empty(), false),
+            blended: pipeline("sc_terrain_blended", equal.clone(), Some(wgpu::BlendState::ALPHA_BLENDING), wgpu::ColorWrites::ALL, false),
+            mesh: [
+                pipeline("sc_terrain_mesh", depth.clone(), None, wgpu::ColorWrites::ALL, true),
+                pipeline("sc_terrain_mesh_depth", depth, None, wgpu::ColorWrites::empty(), true),
+                pipeline("sc_terrain_mesh_blended", equal, Some(wgpu::BlendState::ALPHA_BLENDING), wgpu::ColorWrites::ALL, true),
+            ],
             layout,
             held: HashMap::new(),
         }
@@ -232,7 +350,7 @@ impl Terrains {
                 continue;
             }
             let whole = match self.held.get(&t.id) {
-                Some(held) if held.size == t.size => {
+                Some(held) if held.size == t.size && held.outline.is_some() == t.outline.is_some() => {
                     if held.version == t.version {
                         None
                     } else {
@@ -249,7 +367,7 @@ impl Terrains {
             for v in t.transform.iter().flatten().chain(&[t.cell[0], t.cell[1], t.bottom, 0.0]) {
                 uniform.extend_from_slice(&v.to_le_bytes());
             }
-            for v in [w, h, 0, 0] {
+            for v in [w, h, u32::from(t.outline.is_some()), 0] {
                 uniform.extend_from_slice(&v.to_le_bytes());
             }
             for v in t.color {
@@ -266,6 +384,45 @@ impl Terrains {
                 }
             }
             held.version = t.version;
+            // The edge mesh and the mask follow the outline alone.
+            if let Some(new) = &t.outline
+                && !held.outline.as_ref().is_some_and(|(old, _, _)| Arc::ptr_eq(old, new))
+            {
+                let built = outline::build(new, t.size);
+                let [cx, cy] = [(w - 1).max(1), (h - 1).max(1)];
+                if built.mask.len() == (cx * cy) as usize {
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &held.mask,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &built.mask,
+                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(cx), rows_per_image: Some(cy) },
+                        wgpu::Extent3d { width: cx, height: cy, depth_or_array_layers: 1 },
+                    );
+                }
+                let count = built.vertices.len() as u32;
+                let buffer = (count > 0).then(|| {
+                    let mut bytes = Vec::with_capacity(built.vertices.len() * std::mem::size_of::<outline::Vertex>());
+                    for v in &built.vertices {
+                        for x in v.p.iter().chain(&v.n) {
+                            bytes.extend_from_slice(&x.to_le_bytes());
+                        }
+                        bytes.extend_from_slice(&v.kind.to_le_bytes());
+                    }
+                    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("sc_terrain_mesh"),
+                        size: bytes.len() as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    queue.write_buffer(&buffer, 0, &bytes);
+                    buffer
+                });
+                held.outline = Some((Arc::clone(new), buffer, count));
+            }
         }
     }
 
@@ -287,15 +444,29 @@ impl Terrains {
             mapped_at_creation: false,
         });
         let view = texture.create_view(&Default::default());
+        // One texel per cell with an outline; a single one, never read, without.
+        let mask_size = if t.outline.is_some() { [(t.size[0] - 1).max(1), (t.size[1] - 1).max(1)] } else { [1, 1] };
+        let mask = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sc_terrain_mask"),
+            size: wgpu::Extent3d { width: mask_size[0], height: mask_size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let mask_view = mask.create_view(&Default::default());
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sc_terrain"),
             layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&mask_view) },
             ],
         });
-        Held { version: u64::MAX, size: t.size, texture, uniform, bind }
+        Held { version: u64::MAX, size: t.size, texture, uniform, bind, mask, outline: None }
     }
 
     /// Draws the terrains (group 0 must be set to the scene's bind).
@@ -304,11 +475,21 @@ impl Terrains {
             let Some(held) = self.held.get(&t.id) else { continue };
             let cells = (t.size[0] - 1) * (t.size[1] - 1);
             pass.set_bind_group(3, &held.bind, &[]);
-            let passes: &[&wgpu::RenderPipeline] = if t.color[3] < 1.0 { &[&self.depth_only, &self.blended] } else { &[&self.pipeline] };
-            for pipeline in passes {
-                pass.set_pipeline(pipeline);
+            let passes: &[(&wgpu::RenderPipeline, &wgpu::RenderPipeline)] = if t.color[3] < 1.0 {
+                &[(&self.depth_only, &self.mesh[1]), (&self.blended, &self.mesh[2])]
+            } else {
+                &[(&self.pipeline, &self.mesh[0])]
+            };
+            for (grid, mesh) in passes {
+                pass.set_pipeline(grid);
                 pass.draw(0..cells * 6, 0..2);
                 tally.triangles(cells * 6, 2);
+                if let Some((_, Some(buffer), count)) = &held.outline {
+                    pass.set_pipeline(mesh);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..*count, 0..1);
+                    tally.triangles(*count, 1);
+                }
             }
         }
     }
@@ -365,6 +546,7 @@ mod tests {
             bottom: -1.0,
             transform: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
             color: [0.5, 0.5, 0.5, 1.0],
+            outline: None,
         };
         assert!(t.valid());
         let key = |t: &GpuTerrain| {

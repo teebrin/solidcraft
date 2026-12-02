@@ -42,7 +42,7 @@ mod terrain;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use msaa_check::MsaaCheck;
-pub use terrain::GpuTerrain;
+pub use terrain::{GpuTerrain, TerrainOutline};
 
 /// Triangle vertex: position (3 × f32), normal (3 × f32), palette index (u32) at
 /// [`TRI_COLOR_AT`], and a value at [`TRI_VALUE_AT`] (an `f32`'s bits, or [`NO_VALUE`]) that
@@ -8326,6 +8326,11 @@ mod glass_tests {
     /// A terrain over x, y in -10..10 (3 × 3 grid points, 10 apart) seen from above, drawn into a
     /// 64 × 64 frame: its middle pixel. `None` without a GPU adapter.
     fn middle_pixel_of_terrain(heights: Vec<f32>, alpha: f32) -> Option<[u8; 4]> {
+        middle_pixel_of_outlined_terrain(heights, alpha, None)
+    }
+
+    /// The same, drawn only inside `outline` (in grid points: the middle is point (1, 1)).
+    fn middle_pixel_of_outlined_terrain(heights: Vec<f32>, alpha: f32, outline: Option<TerrainOutline>) -> Option<[u8; 4]> {
         let (_, device, queue) = crate::open_headless(crate::test_env::policy()).ok()?;
         let depth = crate::depth_format(&device, true);
         let format = wgpu::TextureFormat::Rgba8Unorm;
@@ -8341,11 +8346,26 @@ mod glass_tests {
             bottom: -1.0,
             transform: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [-10.0, -10.0, 0.0, 1.0]],
             color: [0.0, 0.0, 1.0, alpha],
+            outline: outline.map(Arc::new),
         };
         let frame = Frame { terrains: vec![terrain], ..test_frame(GpuScene::default(), 1.0) };
         let bytes = render_frame(&mut r, &device, &queue, &frame, true);
         let at = ((32 * 64 + 32) * 4) as usize;
         bytes.get(at..at + 4).and_then(|p| p.try_into().ok())
+    }
+
+    #[test]
+    fn an_outlined_terrain_is_drawn_inside_its_rings_only() {
+        let square = |lo: f64, hi: f64| vec![[lo, lo], [hi, lo], [hi, hi], [lo, hi]];
+        let extent = [[0.0, 0.0], [2.0, 2.0]];
+        // A small ring around the middle, inside cells on the edge: drawn from the edge mesh.
+        let inside = TerrainOutline { extent, rings: vec![square(0.8, 1.2)] };
+        let Some(drawn) = middle_pixel_of_outlined_terrain(vec![1.0; 9], 1.0, Some(inside)) else { return };
+        assert!(drawn[2] > drawn[0] + 40 && drawn[2] > drawn[1] + 40, "{drawn:?}");
+        // The same ring as a hole in a larger one: the middle is empty.
+        let hole = TerrainOutline { extent, rings: vec![square(0.1, 1.9), square(0.8, 1.2)] };
+        let empty = middle_pixel_of_outlined_terrain(vec![1.0; 9], 1.0, Some(hole)).unwrap();
+        assert_eq!(empty, [255, 255, 255, 255], "{empty:?}");
     }
 
     #[test]
