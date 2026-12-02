@@ -4746,20 +4746,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcore"
+version = "1.0.1"
+source = "git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55#a30b34707c1898dcc4d888ab7e94ab90b6eb4d55"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "solidcore-convert"
 version = "0.1.0"
 dependencies = [
- "solidcore",
- "solidcore-record",
+ "solidcore 1.0.1",
+ "solidcore-record 0.1.0",
+]
+
+[[package]]
+name = "solidcore-convert"
+version = "0.1.0"
+source = "git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55#a30b34707c1898dcc4d888ab7e94ab90b6eb4d55"
+dependencies = [
+ "solidcore 1.0.1 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
 ]
 
 [[package]]
 name = "solidcore-ops"
 version = "0.1.0"
 dependencies = [
- "solidcore",
- "solidcore-convert",
- "solidcore-record",
+ "solidcore 1.0.1",
+ "solidcore-convert 0.1.0",
+ "solidcore-record 0.1.0",
 ]
 
 [[package]]
@@ -4772,24 +4790,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcore-record"
+version = "0.1.0"
+source = "git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55#a30b34707c1898dcc4d888ab7e94ab90b6eb4d55"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "solidcore-step"
 version = "0.1.0"
 dependencies = [
- "solidcore",
- "solidcore-convert",
+ "solidcore 1.0.1",
+ "solidcore-convert 0.1.0",
  "solidcore-ops",
- "solidcore-record",
+ "solidcore-record 0.1.0",
 ]
 
 [[package]]
 name = "solidcore-tess"
 version = "0.1.0"
+source = "git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55#a30b34707c1898dcc4d888ab7e94ab90b6eb4d55"
 dependencies = [
  "rayon",
  "serde",
- "solidcore",
- "solidcore-convert",
- "solidcore-record",
+ "solidcore 1.0.1 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
+ "solidcore-convert 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
  "spade",
  "thiserror 2.0.21",
 ]
@@ -4848,7 +4877,7 @@ dependencies = [
  "image",
  "log",
  "serde_json",
- "solidcore-record",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
  "solidcraft-engine",
  "solidcraft-gpu",
  "solidcraft-kernel",
@@ -4898,7 +4927,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "solidcore-record",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
  "solidcore-tess",
  "solidcraft-color",
  "solidcraft-derive",
@@ -4919,7 +4948,7 @@ version = "0.40.1"
 dependencies = [
  "serde",
  "serde_json",
- "solidcore-record",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
  "solidcraft-geom",
  "thiserror 2.0.21",
 ]
@@ -4937,7 +4966,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "sha2 0.10.9",
- "solidcore-record",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
  "solidcraft-color",
  "solidcraft-control",
  "solidcraft-doc",
@@ -4969,9 +4998,9 @@ version = "0.40.1"
 dependencies = [
  "serde",
  "serde_json",
- "solidcore",
+ "solidcore 1.0.1",
  "solidcore-ops",
- "solidcore-record",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
  "solidcore-tess",
  "thiserror 2.0.21",
 ]
@@ -4987,7 +5016,7 @@ dependencies = [
  "robust",
  "serde",
  "serde_json",
- "solidcore-record",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
  "solidcore-tess",
  "solidcraft-color",
  "solidcraft-engine",
@@ -5018,7 +5047,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "solidcore-record",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
  "solidcraft-color",
  "solidcraft-doc",
  "solidcraft-format",
@@ -5040,7 +5069,7 @@ dependencies = [
  "serde",
  "serde_json",
  "solidcore-ops",
- "solidcore-record",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
  "solidcore-step",
  "solidcore-tess",
  "solidcraft-geom",
@@ -5105,7 +5134,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "solidcore-record",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
  "solidcore-tess",
  "solidcraft-color",
  "solidcraft-geom",
@@ -5122,7 +5151,7 @@ dependencies = [
  "harfrust",
  "serde",
  "serde_json",
- "solidcore-record",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
  "solidcraft-geom",
  "thiserror 2.0.21",
  "ttf-parser",
@@ -5136,9 +5165,9 @@ dependencies = [
  "flate2",
  "log",
  "serde_json",
- "solidcore",
+ "solidcore 1.0.1",
  "solidcore-ops",
- "solidcore-record",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
  "solidcraft-geom",
  "solidcraft-profile",
 ]
@@ -5182,7 +5211,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "solidcore-record",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
  "solidcore-tess",
  "solidcraft-color",
  "solidcraft-control",
@@ -5254,7 +5283,7 @@ dependencies = [
  "image",
  "serde",
  "serde_json",
- "solidcore-record",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
  "solidcore-tess",
  "solidcraft-color",
 ]
@@ -5278,7 +5307,7 @@ dependencies = [
  "naga",
  "pollster 0.4.0",
  "serde",
- "solidcore-record",
+ "solidcore-record 0.1.0 (git+https://github.com/tangency-labs/solidcraft.git?rev=a30b34707c1898dcc4d888ab7e94ab90b6eb4d55)",
  "solidcore-tess",
  "solidcraft-color",
  "solidcraft-viewport",
