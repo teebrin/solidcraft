@@ -24,6 +24,9 @@ pub use clouds::{CELL_SIZE, Cell, CloudFilter, CloudStyle, ColorMode, FILTERS, G
 mod msaa_check;
 mod oit;
 mod product_highlights;
+mod terrain;
+
+pub use terrain::GpuTerrain;
 #[cfg(not(target_arch = "wasm32"))]
 pub use msaa_check::MsaaCheck;
 
@@ -1095,6 +1098,8 @@ pub struct Frame {
     pub cap: [f32; 4],
     /// Canvases and decals.
     pub images: Vec<GpuImage>,
+    /// Surfaces drawn from heightmaps (a CAM stock being cut), opaque like the model's solids.
+    pub terrains: Vec<GpuTerrain>,
     /// Point clouds and their cells.
     pub clouds: Vec<GpuCloud>,
     /// Surface analysis: (mode: 0 none, 1 zebra, 2 draft, 3 curvature, 4 environment,
@@ -2370,6 +2375,8 @@ pub struct Renderer {
     highlight: Batches,
     preview: Batches,
     image: wgpu::RenderPipeline,
+    /// The terrains' pipeline and height textures.
+    terrains: terrain::Terrains,
     image_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// Textures by image id: (version, bind group).
@@ -2758,7 +2765,7 @@ impl Renderer {
     /// kind. When the two differ (a 1× window pass with no depth, say, and a multisampled scene
     /// target), the scene is always drawn offscreen and blitted into the window's pass.
     pub fn with_window_target(device: &wgpu::Device, t: GpuTarget, window: GpuTarget, tess: Option<crate::TessGpu>) -> Self {
-        let source = format!("{SHADER}\n{}", pbr::SOURCE);
+        let source = format!("{SHADER}\n{}\n{}", pbr::SOURCE, terrain::SOURCE);
         let module =
             device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sc_viewport"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -3186,6 +3193,15 @@ impl Renderer {
         let oit = || oit::Pipelines::new(device, &module, &layout, t.format, t.depth, t.samples);
         let resets = || (window.reversed_depth().then(|| depth_reset_pipeline(device, window)).flatten(), stencil_set_pipeline(device, t));
         let opaque = || pushed(wgpu::CompareFunction::Less, true, FACE_BIAS);
+        let terrains = terrain::Terrains::new(
+            device,
+            &module,
+            &bgl,
+            t.format,
+            t.samples,
+            opaque(),
+            pushed(wgpu::CompareFunction::Equal, false, FACE_BIAS),
+        );
         // One job per fragment shader, the costly part: wgpu compiles a shader for the first
         // pipeline that uses it and reuses it for the next, so each is still compiled once. A
         // vertex shader two jobs share may be compiled by both; those are small.
@@ -3347,6 +3363,7 @@ impl Renderer {
                 frame_budget: SS_BUDGET,
                 lowered: false,
                 image: image.join(),
+                terrains,
                 image_bgl,
                 sampler,
                 textures: Default::default(),
@@ -3732,6 +3749,9 @@ pub fn frame_key(cb: &Frame) -> u64 {
         img.corners.iter().flatten().for_each(|v| v.to_bits().hash(&mut h));
         img.opacity.to_bits().hash(&mut h);
     }
+    for terrain in &cb.terrains {
+        terrain.hash_into(&mut h);
+    }
     clouds::hash_clouds(&cb.clouds, &mut h);
     match &cb.access {
         Some(a) => {
@@ -3850,6 +3870,7 @@ impl Renderer {
                 .flatten()
                 .collect();
         res.ao.prepare(device, encoder, cb.ao_radius, cb.size_px, res.target.reversed_depth(), &layers);
+        res.terrains.prepare(device, queue, &cb.terrains, res.max_texture);
         // Images: upload new or changed textures, drop removed ones, rebuild the quads.
         res.textures.retain(|id, _| cb.images.iter().any(|i| i.id == *id));
         res.quads.clear();
@@ -4177,6 +4198,9 @@ impl Renderer {
             }
         }
         pass.set_bind_group(0, scene_bind(m, &res.bind), &[]);
+        if !cb.product {
+            res.terrains.draw(pass, &cb.terrains, tally);
+        }
         tris(pass, &res.pbr, &m.pbr);
         if !cb.product {
             res.clouds.paint(pass, &res.cloud_pipes, tally);
@@ -4984,6 +5008,7 @@ mod tests {
             clip: [0.0; 4],
             cap: [0.0; 4],
             images: Vec::new(),
+            terrains: Vec::new(),
             clouds: Vec::new(),
             analysis: [0.0; 8],
             analysis_colors: [0.0; 36],
@@ -5529,6 +5554,7 @@ mod glass_tests {
             clip,
             cap: [0.0; 4],
             images: Vec::new(),
+            terrains: Vec::new(),
             clouds: Vec::new(),
             analysis: [0.0; 8],
             analysis_colors: [0.0; 36],
@@ -5612,6 +5638,87 @@ mod glass_tests {
         let bytes = read.slice(..).get_mapped_range().ok()?.to_vec();
         let at = ((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize;
         bytes.get(at..at + 4).and_then(|p| p.try_into().ok())
+    }
+
+    /// A terrain over x, y in -10..10 (3 × 3 grid points, 10 apart) seen from above, drawn into a
+    /// 64 × 64 frame: its middle pixel. `None` without a GPU adapter.
+    fn middle_pixel_of_terrain(heights: Vec<f32>, alpha: f32) -> Option<[u8; 4]> {
+        let (_, device, queue) = crate::open_headless(crate::test_env::policy()).ok()?;
+        let depth = crate::depth_format(&device, true);
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut r = Renderer::new(&device, GpuTarget { format, depth: Some(depth), samples: 1, tess: false, oit: false }, None);
+        let none = || Arc::new(Mutex::new(None));
+        let terrain = GpuTerrain {
+            id: 7,
+            version: 1,
+            base: 0,
+            changed: Vec::new(),
+            size: [3, 3],
+            heights: Arc::new(heights),
+            cell: [10.0, 10.0],
+            bottom: -1.0,
+            transform: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [-10.0, -10.0, 0.0, 1.0]],
+            color: [0.0, 0.0, 1.0, alpha],
+        };
+        let frame = Frame {
+            product_lights: None,
+            product: false,
+            upload_error: None,
+            key: 1,
+            slot: Arc::new(Mutex::new(Some(GpuScene::default()))),
+            sketch_key: 2,
+            sketch_slot: none(),
+            hl_key: 0,
+            hl_slot: none(),
+            pv_key: 0,
+            pv_slot: none(),
+            pv_hide: false,
+            preview_bounds: None,
+            view_proj: [[0.1, 0.0, 0.0, 0.0], [0.0, 0.1, 0.0, 0.0], [0.0, 0.0, -0.01, 0.0], [0.0, 0.0, 0.5, 1.0]],
+            turned_depth: None,
+            back: [0.0, 0.0, 1.0],
+            size_px: [64.0; 2],
+            clip: [0.0; 4],
+            cap: [0.0; 4],
+            images: Vec::new(),
+            terrains: vec![terrain],
+            clouds: Vec::new(),
+            analysis: [0.0; 8],
+            analysis_colors: [0.0; 36],
+            access: None,
+            outline: false,
+            eye: [0.0, 0.0, 100.0, 0.0],
+            ao_radius: 0.0,
+            ao_samples: crate::view::AO_SAMPLES,
+            sky: [0.0; 4],
+            ssaa: 1.0,
+            hover_tint: [0.0; 3],
+            selection_tint: [0.0; 3],
+            hatch: Default::default(),
+            moving: None,
+        };
+        let bytes = render_frame(&mut r, &device, &queue, &frame, true);
+        let at = ((32 * 64 + 32) * 4) as usize;
+        bytes.get(at..at + 4).and_then(|p| p.try_into().ok())
+    }
+
+    #[test]
+    fn a_terrain_is_drawn_where_it_holds_material_and_not_where_it_is_empty() {
+        let Some(full) = middle_pixel_of_terrain(vec![1.0; 9], 1.0) else { return };
+        // Lit blue, not the white background.
+        assert!(full[2] > full[0] + 40 && full[2] > full[1] + 40, "{full:?}");
+        // Empty but for a far corner: the quads around the middle are not drawn.
+        let mut corner = vec![-5.0; 9];
+        corner[0] = 1.0;
+        let empty = middle_pixel_of_terrain(corner, 1.0).unwrap();
+        assert_eq!(empty, [255, 255, 255, 255], "{empty:?}");
+        // See-through: one layer over the white background, its bottom not added under its top.
+        let half = middle_pixel_of_terrain(vec![1.0; 9], 0.5).unwrap();
+        let expected = |c: u8, w: u8| (u16::from(c) + u16::from(w)) / 2;
+        for k in 0..3 {
+            let want = expected(full[k], 255);
+            assert!(u16::from(half[k]).abs_diff(want) <= 3, "channel {k}: {half:?} for {full:?}");
+        }
     }
 
     /// Render `frame` through `r` into a fresh 64 × 64 target and read the pixels back.
@@ -5729,6 +5836,7 @@ mod glass_tests {
             clip: [0.0; 4],
             cap: [0.0; 4],
             images: Vec::new(),
+            terrains: Vec::new(),
             clouds: Vec::new(),
             analysis: [0.0; 8],
             analysis_colors: [0.0; 36],

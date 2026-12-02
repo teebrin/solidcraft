@@ -688,6 +688,7 @@ fn offscreen(
         clip: [0.0; 4],
         cap: [0.0; 4],
         images: Vec::new(),
+        terrains: Vec::new(),
         clouds: Vec::new(),
         analysis,
         analysis_colors,
