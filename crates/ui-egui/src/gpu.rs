@@ -940,6 +940,7 @@ fn offscreen_layers(
         clip_hatch: [0; solidcraft_viewport_gpu::view::MAX_SECTION_PLANES],
         cap: [0.0; 4],
         images: Vec::new(),
+        terrains: Vec::new(),
         clouds: Vec::new(),
         analysis,
         analysis_colors,

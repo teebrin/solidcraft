@@ -65,6 +65,7 @@ impl Painter {
         support_transparent_backbuffer: bool,
         options: RendererOptions,
     ) -> Self {
+        crate::startup_step(crate::STEP_INSTANCE, "");
         let instance = config.wgpu_setup.new_instance().await;
 
         Self {
@@ -153,6 +154,7 @@ impl Painter {
             surf_config.desired_maximum_frame_latency = desired_maximum_frame_latency;
         }
 
+        crate::startup_step(crate::STEP_SURFACE_CONFIGURE, "");
         surface_state
             .surface
             .configure(&render_state.device, &surf_config);
@@ -216,6 +218,7 @@ impl Painter {
         if let Some(window) = window {
             let size = window.inner_size();
             if !self.surfaces.contains_key(&viewport_id) {
+                crate::startup_step(crate::STEP_SURFACE, "");
                 let surface = self.instance.create_surface(window)?;
                 self.add_surface(surface, viewport_id, size).await?;
             }
@@ -851,6 +854,8 @@ impl Painter {
             profiling::scope!("present");
             // wgpu doesn't document where vsync can happen. Maybe here?
             let start = web_time::Instant::now();
+            static FIRST_PRESENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !FIRST_PRESENT.swap(true, std::sync::atomic::Ordering::Relaxed) { crate::startup_step(crate::STEP_FIRST_PRESENT, ""); }
             render_state.queue.present(output_frame);
             vsync_sec += start.elapsed().as_secs_f32();
         }

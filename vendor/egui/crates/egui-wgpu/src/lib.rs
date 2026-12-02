@@ -41,6 +41,23 @@ use std::sync::Arc;
 
 use epaint::mutex::RwLock;
 
+/// Reports graphics startup steps to the host.
+pub type StartupHook = fn(step: &'static str, detail: &str);
+static STARTUP_HOOK: std::sync::OnceLock<StartupHook> = std::sync::OnceLock::new();
+pub const STEP_INSTANCE: &str = "graphics instance";
+pub const STEP_SURFACE: &str = "window surface";
+pub const STEP_ADAPTER: &str = "adapter request";
+pub const STEP_ADAPTER_CHOSEN: &str = "adapter chosen";
+pub const STEP_DEVICE: &str = "device creation";
+pub const STEP_RENDERER: &str = "egui renderer (shader compile)";
+pub const STEP_SURFACE_CONFIGURE: &str = "surface configure";
+pub const STEP_FIRST_PRESENT: &str = "first frame (present)";
+/// Installs the startup hook once.
+pub fn set_startup_hook(hook: StartupHook) { let _ = STARTUP_HOOK.set(hook); }
+pub(crate) fn startup_step(step: &'static str, detail: &str) {
+    if let Some(hook) = STARTUP_HOOK.get() { hook(step, detail); }
+}
+
 /// An error produced by egui-wgpu.
 #[derive(thiserror::Error, Debug)]
 pub enum WgpuError {
@@ -55,6 +72,9 @@ pub enum WgpuError {
 
     #[error(transparent)]
     RequestDeviceError(#[from] wgpu::RequestDeviceError),
+
+    #[error("Could not create the egui renderer: {0}")]
+    CreateRendererError(wgpu::Error),
 
     #[error(transparent)]
     CreateSurfaceError(#[from] wgpu::CreateSurfaceError),
@@ -211,6 +231,7 @@ impl RenderState {
                 wgpu::Backends::all()
             };
 
+            startup_step(STEP_ADAPTER, "");
             instance.enumerate_adapters(backends).await
         };
 
@@ -242,6 +263,9 @@ impl RenderState {
                     }
                 }?;
 
+                let info = adapter.get_info();
+                startup_step(STEP_ADAPTER_CHOSEN, &format!("{:?} {} ({:?}, driver {} {})", info.backend, info.name, info.device_type, info.driver, info.driver_info));
+                startup_step(STEP_DEVICE, "");
                 let (device, queue) = {
                     profiling::scope!("request_device");
                     adapter
@@ -270,7 +294,15 @@ impl RenderState {
         };
         let target_format = crate::preferred_framebuffer_format(&surface_formats)?;
 
+        startup_step(STEP_RENDERER, "");
+        let scopes = [wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Internal, wgpu::ErrorFilter::Validation]
+            .map(|filter| device.push_error_scope(filter));
         let renderer = Renderer::new(&device, target_format, options);
+        let mut failed = None;
+        for scope in scopes.into_iter().rev() {
+            if let Some(error) = scope.pop().await { failed.get_or_insert(error); }
+        }
+        if let Some(error) = failed { return Err(WgpuError::CreateRendererError(error)); }
 
         // On wasm, depending on feature flags, wgpu objects may or may not implement sync.
         // It doesn't make sense to switch to Rc for that special usecase, so simply disable the lint.
