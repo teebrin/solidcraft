@@ -145,3 +145,6 @@ mod wr_578_offset_closes_loop_gaps;
 mod wr_648_offset_faces_closed_wall_join;
 #[path = "../wr_657_offset_splits_corner_vertices.rs"]
 mod wr_657_offset_splits_corner_vertices;
+
+#[path = "../issue_3290_offset.rs"]
+mod issue_3290_offset;
