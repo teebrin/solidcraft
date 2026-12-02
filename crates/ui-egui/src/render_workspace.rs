@@ -3928,6 +3928,7 @@ fn paint_product_kind(app: &mut SolveApp, ui: &mut egui::Ui, rect: egui::Rect, c
             clip_hatch: [0; solidcraft_viewport_gpu::view::MAX_SECTION_PLANES],
             cap: [0.0; 4],
             images: screens,
+            terrains: Vec::new(),
             clouds: Vec::new(),
             analysis: [0.0; 8],
             analysis_colors: [0.0; 36],

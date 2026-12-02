@@ -1436,6 +1436,7 @@ fn viewport_frame(app: &SolveApp, proj: &Proj, ppp: f32, key: u64) -> Frame {
         clip_hatch: [0; solidcraft_viewport_gpu::view::MAX_SECTION_PLANES],
         cap: [0.0; 4],
         images: Vec::new(),
+        terrains: Vec::new(),
         clouds: Vec::new(),
         analysis: [0.0; 8],
         analysis_colors: [0.0; 36],

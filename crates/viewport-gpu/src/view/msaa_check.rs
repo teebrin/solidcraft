@@ -116,6 +116,7 @@ impl Renderer {
             clip_hatch: [0; super::MAX_SECTION_PLANES],
             cap: [0.0; 4],
             images: Vec::new(),
+            terrains: Vec::new(),
             clouds: Vec::new(),
             analysis: [0.0; 8],
             analysis_colors: [0.0; 36],

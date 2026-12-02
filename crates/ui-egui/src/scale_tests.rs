@@ -355,6 +355,7 @@ pub(crate) fn view_frame(
         clip_hatch: [0; solidcraft_viewport_gpu::view::MAX_SECTION_PLANES],
         cap: [0.0; 4],
         images: Vec::new(),
+        terrains: Vec::new(),
         clouds: Vec::new(),
         analysis: [0.0; 8],
         analysis_colors: crate::gpu::analysis_colors(&t.analysis),

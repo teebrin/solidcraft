@@ -489,6 +489,7 @@ fn comparison_frame(scene: GpuScene, cam: &Camera, width: u32, height: u32, key:
         selection_all: false,
         cap: [0.0; 4],
         images: Vec::new(),
+        terrains: Vec::new(),
         clouds: Vec::new(),
         analysis: [0.0; 8],
         analysis_colors: [0.0; 36],
