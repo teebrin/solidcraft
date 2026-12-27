@@ -22,6 +22,7 @@ they fail. CI sets `VIEWPORT_TEST_GPU=software` and `VIEWPORT_TEST_REQUIRE_GPU=1
 | Item | What it is |
 |---|---|
 | `view` (`Renderer`, `Frame`, `GpuScene`, `GpuTarget`, `GroundAo`, `TessLater`, `tessellation`, ...) | The viewport's pipelines: what a frame draws, the scene blocks, palette, ambient occlusion, transparency, and the plan evaluation compiled beside the window |
+| `view::SceneLayer` (`Renderer::set_scene_layer`, `Renderer::scene_interface`) | Content a host draws among the opaque solids with pipelines of its own, built from the scene's shader, bind groups and depth state |
 | `capture` (`Capturer`, `shared`, `headless`, `Headless`) | Pictures drawn offscreen with the same pipelines, or by the CPU rasterizer where the policy lands there |
 | `select` (`Policy`, `pick`, `survey`, `Tier`) | Adapter selection for headless devices under a policy the host passes |
 | `TessGpu`, `GpuMesh`, `PackedPlans`, `SHADER` | Display plans evaluated in a compute shader, and the shader's input as data |

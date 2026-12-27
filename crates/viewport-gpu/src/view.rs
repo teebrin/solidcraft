@@ -42,8 +42,10 @@ mod opaque_overdraw_measurement;
 mod pass_times;
 pub use pass_times::PassTimes;
 mod product_highlights;
+mod scene_layer;
 #[cfg(not(target_arch = "wasm32"))]
 pub use msaa_check::MsaaCheck;
+pub use scene_layer::{LAYER_GROUP, LayerDraws, LayerFrame, SceneInterface, SceneLayer};
 
 /// Triangle vertex: position (3 × f32), normal (3 × f32), palette index (u32) at
 /// [`TRI_COLOR_AT`], and a value at [`TRI_VALUE_AT`] (an `f32`'s bits, or [`NO_VALUE`]) that
@@ -498,6 +500,12 @@ impl Tally {
     fn segments(&self, n: u32) {
         self.call();
         self.segments.set(self.segments.get().saturating_add(u64::from(n)));
+    }
+
+    /// What a host's layer drew.
+    fn layer(&self, drawn: LayerDraws) {
+        self.calls.set(self.calls.get().saturating_add(drawn.calls));
+        self.add_triangles(drawn.triangles);
     }
 
     /// A draw call that counts neither (a full-screen pass).
@@ -3861,6 +3869,10 @@ pub struct Renderer {
     cloud_pipes: clouds::CloudPipes,
     clouds: clouds::CloudDraws,
     access_bgl: wgpu::BindGroupLayout,
+    /// The occlusion maps' layout (group 2).
+    ao_bgl: wgpu::BindGroupLayout,
+    /// What the host draws in the scene ([`Renderer::set_scene_layer`]).
+    scene_layer: Option<Box<dyn SceneLayer>>,
     /// The accessibility depth map (a 1 × 1 stand-in when there is none) and its version.
     access_bind: wgpu::BindGroup,
     access_version: u64,
@@ -5187,6 +5199,8 @@ impl Renderer {
                 #[cfg(not(target_arch = "wasm32"))]
                 tess_later: None,
                 access_bgl,
+                ao_bgl: ao_layout.clone(),
+                scene_layer: None,
                 access_bind,
                 access_version: 0,
                 tri_hl,
@@ -5862,6 +5876,7 @@ impl Renderer {
         // WebGL and scenes without GPU placement culling draw from the current camera alone.
         // The motion timer expiring need not invalidate such a picture.
         let key = picture_key(cb, cb.occlusion && res.pic.model.gpu_cull.is_some());
+        let key = res.prepare_scene_layer(device, queue, cb, key);
         if can_reuse(res.pic.ss_ready && res.pic.ss.is_some(), res.pic.ss_key, key) {
             // A still frame shows the picture as it is; the first one filters it down once.
             let filter = res.pic.ss_scaled && res.pic.cached.is_none();
@@ -6418,6 +6433,7 @@ impl Renderer {
             }
         }
         pass.set_bind_group(0, scene_bind(m, &res.bind), &[]);
+        res.draw_scene_layer(cb, pass, tally);
         tris(pass, &res.pbr, &m.pbr);
         if !cb.product {
             res.clouds.paint(pass, &res.cloud_pipes, tally);
@@ -9592,6 +9608,126 @@ mod glass_tests {
     }
 
     /// Render `frame` through `r` into a fresh 64 × 64 target and read the pixels back.
+    /// A host's layer: one blue triangle over the whole view at the height `z`, drawn with the
+    /// scene's own fragment stage.
+    struct Sheet {
+        pipeline: wgpu::RenderPipeline,
+        key: u64,
+        prepared: Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    impl Sheet {
+        fn new(device: &wgpu::Device, r: &Renderer, z: f32, key: u64) -> Self {
+            let scene = r.scene_interface(device);
+            let source = format!(
+                "{}\n@vertex\nfn vs_sheet(@builtin(vertex_index) i: u32) -> TOut {{
+                    let p = vec2<f32>(select(-1.0, 3.0, i == 1u), select(-1.0, 3.0, i == 2u)) * 100.0;
+                    let wp = placed(vec3<f32>(p, {z:?}));
+                    var o: TOut;
+                    o.pos = u.vp * vec4<f32>(wp, 1.0);
+                    o.n = turned(vec3<f32>(0.0, 0.0, 1.0));
+                    o.c = vec4<f32>(0.0, 0.0, 1.0, 1.0);
+                    o.wp = wp;
+                    return o;
+                }}",
+                scene.shader
+            );
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(source.into()) });
+            let [a, b, c] = &scene.groups;
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[Some(a), Some(b), Some(c)],
+                immediate_size: 0,
+            });
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_sheet"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions { constants: &scene.constants, ..Default::default() },
+                },
+                primitive: Default::default(),
+                depth_stencil: scene.depth,
+                multisample: wgpu::MultisampleState { count: scene.target.samples.max(1), ..Default::default() },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_tri"),
+                    targets: &[Some(scene.target.format.into())],
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            Self { pipeline, key, prepared: Default::default() }
+        }
+    }
+
+    impl SceneLayer for Sheet {
+        fn prepare(&mut self, frame: &LayerFrame<'_>) -> u64 {
+            assert_eq!(frame.view, 0);
+            self.prepared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.key
+        }
+        fn draw(&self, _view: u64, pass: &mut wgpu::RenderPass<'static>) -> LayerDraws {
+            pass.set_pipeline(&self.pipeline);
+            pass.draw(0..3, 0..1);
+            LayerDraws { calls: 1, triangles: 1 }
+        }
+    }
+
+    #[test]
+    fn a_host_layer_is_depth_tested_with_the_model_and_its_key_is_the_picture_s() {
+        let Ok((_, device, queue)) = crate::open_headless(crate::test_env::policy()) else { return };
+        let depth = crate::depth_format(&device, true);
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut r = Renderer::new(&device, GpuTarget { format, depth: Some(depth), samples: 1, tess: false, oit: false, edges: false }, None);
+        let middle = |r: &mut Renderer, frame: &Frame| -> [u8; 4] {
+            let bytes = render_frame(r, &device, &queue, frame, true);
+            let at = (32 * 64 + 32) * 4;
+            bytes[at..at + 4].try_into().unwrap()
+        };
+        let blue = |p: [u8; 4]| p[2] > p[0].saturating_add(40) && p[2] > p[1].saturating_add(40);
+        // A red square of the model at z = 0, facing the eye above it.
+        let model = || {
+            let mut scene = GpuScene { palette: Arc::new(Palette::with_stable(vec![[255, 0, 0, 255]])), ..Default::default() };
+            for t in [[[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0]], [[-5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]]] {
+                for [x, y] in t {
+                    scene.tri([x, y, 0.0], [0.0, 0.0, 1.0], PaletteIndex(0));
+                }
+            }
+            scene
+        };
+        assert!(!blue(middle(&mut r, &test_frame(model(), 1.0))));
+        let over = Sheet::new(&device, &r, 1.0, 1);
+        r.set_scene_layer(Some(Box::new(over)));
+        assert!(blue(middle(&mut r, &test_frame(model(), 1.0))), "a layer in front of the model hides it");
+        let under = Sheet::new(&device, &r, -1.0, 2);
+        r.set_scene_layer(Some(Box::new(under)));
+        assert!(!blue(middle(&mut r, &test_frame(model(), 1.0))), "the model hides a layer behind it");
+
+        // An unchanged key reuses the picture drawn offscreen; another draws again.
+        let sheet = Sheet::new(&device, &r, 1.0, 3);
+        let prepared = Arc::clone(&sheet.prepared);
+        r.set_scene_layer(Some(Box::new(sheet)));
+        let frame = test_frame(model(), 2.0);
+        let calls = |r: &mut Renderer| {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            r.prepare(&device, &queue, &mut encoder, &frame);
+            queue.submit([encoder.finish()]);
+            r.pic.ss_stats.triangles
+        };
+        assert!(calls(&mut r) > 0);
+        assert_eq!(calls(&mut r), 0, "a still view is not drawn again");
+        assert_eq!(prepared.load(std::sync::atomic::Ordering::Relaxed), 2, "the layer is asked at every frame");
+        let other = Sheet::new(&device, &r, 1.0, 4);
+        r.set_scene_layer(Some(Box::new(other)));
+        assert!(calls(&mut r) > 0);
+        r.set_scene_layer(None);
+        assert!(calls(&mut r) > 0);
+    }
+
     fn render_frame(r: &mut Renderer, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, with_depth: bool) -> Vec<u8> {
         render_frame_kind(r, device, queue, frame, with_depth, false, wgpu::Color::WHITE)
     }
