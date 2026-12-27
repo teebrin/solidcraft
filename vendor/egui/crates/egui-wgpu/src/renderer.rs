@@ -130,6 +130,20 @@ pub struct ScreenDescriptor {
     pub pixels_per_point: f32,
 }
 
+/// FAOn: draws a complete frame in place of the ordinary pass (the blur behind panels).
+pub trait FrameCompositor: Send + Sync {
+    /// Draws `jobs`, already uploaded, into `target`; false leaves the frame to the ordinary pass.
+    fn render(
+        &self,
+        renderer: &Renderer,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        jobs: &[epaint::ClippedPrimitive],
+        screen: &ScreenDescriptor,
+        clear: [f32; 4],
+    ) -> bool;
+}
+
 impl ScreenDescriptor {
     /// size in "logical" points
     fn screen_size_in_points(&self) -> [f32; 2] {
@@ -268,6 +282,9 @@ pub struct Renderer {
     ///
     /// See also [`CallbackTrait`].
     pub callback_resources: CallbackResources,
+
+    /// FAOn: what draws whole frames instead of the ordinary pass, when set.
+    pub frame_compositor: Option<std::sync::Arc<dyn FrameCompositor>>,
 }
 
 impl Renderer {
@@ -546,6 +563,7 @@ impl Renderer {
             samplers: HashMap::default(),
             options,
             callback_resources: CallbackResources::default(),
+            frame_compositor: None,
         }
     }
 
